@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en" data-screen="load">
+<head>
+<meta charset="utf-8">
+<title>Overflight</title>
+<meta name="description" content="A flight shooter in the browser, drawn in ray-traced voxels.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Overflight">
+<meta property="og:description" content="A flight shooter in the browser, drawn in ray-traced voxels.">
+<!-- Shared links need the full address of the picture: put your own GitHub name and repository here. -->
+<meta property="og:image" content="https://OVTD.github.io/overflight/preview.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#05070a">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link rel="modulepreload" href="js/main.js">
+<link rel="modulepreload" href="js/render.js">
+<link rel="modulepreload" href="js/shaders.js">
+<link rel="modulepreload" href="js/game.js">
+<link rel="modulepreload" href="js/world.js">
+<link rel="modulepreload" href="js/gen.js">
+<link rel="modulepreload" href="js/palette.js">
+<link rel="modulepreload" href="js/physics.js">
+<link rel="modulepreload" href="js/models.js">
+<link rel="modulepreload" href="js/env.js">
+<link rel="modulepreload" href="js/math.js">
+<link rel="modulepreload" href="js/audio.js">
+<link rel="preload" href="fonts/b612-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/b612-400.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: B612; src: url(fonts/b612-400.woff2) format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: B612; src: url(fonts/b612-700.woff2) format("woff2"); font-weight: 700; font-display: swap; }
+/* B612 is the typeface Airbus commissioned for cockpit displays. */
+:root { color-scheme: dark; --ink: #f3f2ec; --dim: #f3f2ecb8; --line: #f3f2ec59; --night: #05070a; --hot: #ff4436; --pad: max(18px, 4vmin); }
+* { box-sizing: border-box; min-width: 0; margin: 0; }
+html, body { height: 100%; overflow: hidden; background: var(--night); }
+body { position: fixed; inset: 0; color: var(--ink); font: 16px/1.45 B612, "Helvetica Neue", Arial, sans-serif; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; transition: opacity .25s; }
+.dark canvas, [data-screen=load] canvas { opacity: 0; }
+[data-screen=play]:not(.cursor) canvas { cursor: none; }
+button { font: inherit; color: inherit; background: none; border: 0; border-radius: 2px; padding: 0; min-height: 44px; cursor: pointer; text-align: left; touch-action: manipulation; }
+button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+h1, h2 { font-weight: 700; line-height: 1; letter-spacing: -.035em; }
+.panel { position: absolute; inset: 0; padding: var(--pad); display: none; flex-direction: column; justify-content: flex-end; }
+[data-screen=load] #load, [data-screen=menu] #menu, [data-screen=pause] #paused, [data-screen=over] #over { display: flex; }
+#menu { background: linear-gradient(to top, #04060ac0 0, #04060a80 30%, #04060a00 60%); }
+#paused, #over { background: #04060a99; }
+.solid { background: var(--ink); color: #0b0e12; font-weight: 700; padding: 0 26px; min-height: 52px; min-width: 124px; text-align: center; }
+.solid:hover { background: #fff; }
+.row { display: flex; flex-wrap: wrap; gap: 6px 22px; align-items: center; }
+.quiet { color: var(--dim); } .quiet:hover { color: var(--ink); }
+.foot { margin-top: 8px; font-size: 14px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="-1" aria-label="Game view"></canvas>
+
+<style>
+#load { gap: 18px; background: var(--night); } #load h1, #menu h1 { font-size: clamp(52px, 15.5vmin, 120px); margin-left: -.05em; }
+#track { height: 2px; background: #f3f2ec2e; width: min(100%, 420px); overflow: hidden; } #bar { height: 100%; background: var(--ink); transform: scaleX(0); transform-origin: 0 0; transition: transform .2s; }
+#loadText:empty { display: none; } #load p { max-width: 40ch; } #load.bad #track { display: none; }
+</style>
+<main id="load" class="panel" aria-live="polite"><h1>Overflight</h1><div id="track"><div id="bar"></div></div><p id="loadText"></p></main>
+
+<style>
+#places { display: flex; flex-wrap: wrap; gap: 0 20px; margin: 10px 0 12px; }
+#places button { font-size: 18px; color: var(--dim); position: relative; white-space: nowrap; }
+#places button[aria-pressed=true] { color: var(--ink); font-weight: 700; } #places button[aria-pressed=true]::after { content: ""; position: absolute; left: 0; right: 0; bottom: 7px; height: 2px; background: var(--ink); }
+#best, #overScore { font-variant-numeric: tabular-nums; }
+</style>
+<section id="menu" class="panel" aria-label="Start">
+  <h1>Overflight</h1>
+  <div id="places" role="group" aria-label="Starting place"></div>
+  <div class="row"><button id="fly" class="solid" type="button">Fly</button><button id="watch" class="quiet" type="button">Autopilot</button><span id="best" class="quiet"></span></div>
+</section>
+
+<style>
+#hud { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .3s; text-shadow: 0 0 8px #0009, 0 1px 2px #0008; overflow: hidden; }
+[data-screen=play] #hud { opacity: 1; }
+#score { position: absolute; left: var(--pad); top: 17px; font-size: 15px; opacity: .85; font-variant-numeric: tabular-nums; }
+#auto { position: absolute; left: var(--pad); top: 40px; font-size: 13px; color: var(--dim); display: none; } #auto.on { display: block; }
+#pause { position: absolute; right: calc(var(--pad) - 12px); top: 8px; width: 44px; height: 44px; pointer-events: auto; display: grid; place-content: center; grid-auto-flow: column; gap: 4px; opacity: .6; }
+#pause i { width: 2px; height: 12px; background: var(--ink); }
+#boss { position: absolute; left: 50%; top: 27px; width: min(30vw, 260px); height: 1.5px; margin-left: calc(min(30vw, 260px) / -2); background: #f3f2ec33; opacity: 0; transition: opacity .4s; } #boss.on { opacity: 1; } #bossBar { display: block; height: 100%; background: var(--ink); transform-origin: 0 0; }
+#hull { position: absolute; left: var(--pad); bottom: 24px; display: flex; gap: 4px; opacity: 0; transition: opacity .4s; } #hull.on, #hull.low { opacity: 1; } #hull i { width: 14px; height: 2px; background: var(--line); } #hull i.on { background: var(--ink); } #hull.low i.on { background: var(--hot); } #hull i.spare { display: none; }
+#throttle { position: absolute; right: 14px; bottom: 24px; width: 1.5px; height: 34%; background: #f3f2ec33; opacity: 0; transition: opacity .4s; } #throttle.on, #throttle.held, #throttle.shown { opacity: 1; } #throttle::after { content: ""; position: absolute; right: 0; bottom: calc(var(--t, .45) * 100%); width: 14px; height: 2px; margin-bottom: -1px; background: var(--ink); }
+#sight > * { position: absolute; left: 0; top: 0; } #aim::before { content: ""; position: absolute; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: var(--ink); } #aim.on::before { background: var(--hot); }
+#marks i { position: absolute; left: 0; top: 0; display: none; } #marks i.foe, #marks i.pick { display: block; } #marks i::before { content: ""; position: absolute; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: var(--hot); } #marks i.pick::before { background: var(--ink); }
+#stick { position: absolute; left: 0; top: 0; opacity: 0; transition: opacity .15s; } #stick.on { opacity: 1; } #stick::before { content: ""; position: absolute; width: 124px; height: 124px; margin: -62px; border: 1px solid #f3f2ec26; border-radius: 50%; } #knob { position: absolute; } #knob::before { content: ""; position: absolute; width: 14px; height: 14px; margin: -7px; border-radius: 50%; background: #f3f2ec99; }
+#pulse { position: absolute; right: 40px; bottom: 24px; width: 60px; height: 60px; min-height: 0; border-radius: 50%; text-align: center; font-size: 14px; border: 1.5px solid var(--ink); color: var(--ink); opacity: 0; transform: scale(.8); transition: opacity .2s, transform .2s; touch-action: none; } #pulse.on { opacity: 1; transform: none; pointer-events: auto; }
+#place { position: absolute; left: var(--pad); right: var(--pad); bottom: 44px; opacity: 0; transition: opacity .5s; } #place.on { opacity: 1; } #placeName { font-size: 28px; letter-spacing: -.02em; }
+#toast, #hint { position: absolute; left: var(--pad); right: 120px; bottom: 44px; font-size: 15px; opacity: 0; transition: opacity .25s; } #toast.on, #hint.on { opacity: 1; } #toast.on + #hint, #place.on ~ #hint { opacity: 0; }
+</style>
+<section id="hud" aria-label="Flight status">
+  <div id="sight"><div id="aim"></div></div><div id="marks"></div><div id="stick"><div id="knob"></div></div>
+  <div id="score">0</div><div id="auto">Autopilot</div><button id="pause" type="button" aria-label="Pause"><i></i><i></i></button><div id="boss"><i id="bossBar"></i></div>
+  <div id="place"><h2 id="placeName"></h2></div><div id="toast" role="status"></div><div id="hint" role="status"></div>
+  <div id="hull" role="img"></div><div id="throttle"></div><button id="pulse" type="button">Pulse</button>
+</section>
+
+<style>
+#paused h2 { font-size: 28px; letter-spacing: -.02em; margin-bottom: 14px; } #overScore { font-size: clamp(52px, 15.5vmin, 120px); font-weight: 700; line-height: 1; letter-spacing: -.035em; margin-bottom: 8px; } #over .row { margin-top: 20px; }
+#keys { display: grid; grid-template-columns: max-content max-content; gap: 4px 20px; margin-bottom: 26px; font-size: 14px; } #keys dd { color: var(--dim); } [data-by=touch] #keys, [data-by=keys] .invert, :root:not([data-by=keys]) .dive { display: none; }
+</style>
+<section id="paused" class="panel" aria-label="Paused">
+  <h2>Paused</h2>
+  <dl id="keys"></dl>
+  <div class="row"><button id="resume" class="solid" type="button">Resume</button><button id="quit" class="quiet" type="button">Leave</button></div>
+  <div class="row foot"><button type="button" class="quiet" id="autoSet"></button><button type="button" class="quiet sound"></button><button type="button" class="quiet quality"></button><button type="button" class="quiet invert"></button><button type="button" class="quiet dive"></button></div>
+</section>
+<section id="over" class="panel" aria-label="Flight over">
+  <div id="overScore"></div><p id="overBest" class="quiet"></p>
+  <div class="row"><button id="again" class="solid" type="button">Fly again</button><button id="home" class="quiet" type="button">Change place</button></div>
+</section>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
