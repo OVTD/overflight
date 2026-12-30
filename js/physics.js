@@ -1,11 +1,13 @@
-// Rigid bodies made of voxels, and thousands of loose cubes.
+// Rigid bodies, and thousands of loose bits: splinters, fire, smoke, spray and sparks.
+// Each body keeps a grid of filled cells. That is what shots hit, what breaks off and what gives it weight;
+// the hull you see is a smooth mesh cut away wherever cells have gone.
 import { MODELS } from './models.js';
 import { M, paletteRGB, paletteE } from './palette.js';
 import { WL } from './gen.js';
 import { MAX_CUBE } from './render.js';
 import { clamp, rnd, cross, qrot, qconj, qspin, qnorm } from './math.js';
 
-export const G = 17;          // voxels per second squared
+export const G = 17;          // units per second squared
 const AIR = 0.0035;           // quadratic drag
 let W = null; const solid = (x, y, z) => W.solid(x, y, z);
 const massCache = new Map();
@@ -22,26 +24,35 @@ export function measure(a, w, h, d) {
   return { n, c, I: [ix / n + 0.4, iy / n + 0.4, iz / n + 0.4], r: Math.sqrt(r) + 0.9 };
 }
 
+// Every cell of a model's box, filled or not, belongs to its nearest filled cell, so the skin goes when the cell under it does.
+const owners = new Map();
+function owner(m) {
+  let o = owners.get(m); if (o) return o; const n = m.a.length, w = m.w, wh = m.w * m.h, q = new Int32Array(n); o = new Int32Array(n).fill(-1); let e = 0;
+  for (let i = 0; i < n; i++) if (m.a[i]) { o[i] = i; q[e++] = i; }
+  for (let k = 0; k < e; k++) { const i = q[k], x = i % w, y = ((i / w) | 0) % m.h, z = (i / wh) | 0; for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < m.h - 1 ? i + w : -1, z > 0 ? i - wh : -1, z < m.d - 1 ? i + wh : -1]) if (j >= 0 && o[j] < 0) { o[j] = o[i]; q[e++] = j; } }
+  owners.set(m, o); return o;
+}
+const PANEL = { player: 7.5, dart: 3.2, lancer: 3.6, gunship: 3.6, bomber: 3.4, spinner: 3.2, manta: 4.6, carrier: 5, ring: 5 }; // size of the hull plates, in cells
+
 export class Physics {
   constructor(R, world, fx) {
     this.R = R; this.fx = fx; this.world = W = world;
     this.pieces = [];
     this.S = 24; this.c = new Float64Array(MAX_CUBE * this.S); this.next = 0; this.live = 0;
-    this.out = new Float32Array(MAX_CUBE * 16);
+    this.out = new Float32Array(MAX_CUBE * 16); this.puffs = new Float32Array(MAX_CUBE * 16); this.sorted = new Float32Array(MAX_CUBE * 16); this.nPuffs = 0; this.order = [];
     this.drops = [];
   }
   // ---- bodies ----
   body(name) {
-    const m = MODELS[name], slot = this.R.alloc(m.w, m.h, m.d);
+    const m = MODELS[name], slot = this.R.alloc();
     if (!slot) return null;
     if (!massCache.has(name)) massCache.set(name, measure(m.a, m.w, m.h, m.d));
     const k = massCache.get(name);
     const b = { name, model: m, a: m.a.slice(), w: m.w, h: m.h, d: m.d, scale: m.scale, slot, com: k.c.slice(), n: k.n, n0: k.n, rad: k.r * m.scale, I: k.I.map((v) => v * m.scale * m.scale),
-      mass: k.n * m.scale ** 3, pos: [0, 0, 0], vel: [0, 0, 0], q: [0, 0, 0, 1], om: [0, 0, 0], ppos: [0, 0, 0], pq: [0, 0, 0, 1], flash: 0, glow: 1, dirty: false };
-    this.R.uploadModel(slot, b.a, b.w, b.h, b.d);
+      mass: k.n * m.scale ** 3, pos: [0, 0, 0], vel: [0, 0, 0], q: [0, 0, 0, 1], om: [0, 0, 0], ppos: [0, 0, 0], pq: [0, 0, 0, 1], flash: 0, glow: 1, dirty: false, hull: name, off: null, torn: false, half: m.w / 2, panel: PANEL[name] || 9 };
     return b;
   }
-  restore(b) { b.a.set(b.model.a); b.n = b.n0; b.dirty = true; }
+  restore(b) { b.a.set(b.model.a); b.n = b.n0; b.torn = b.dirty = false; }
   free(b) { this.R.release(b.slot); b.slot = null; }
   impulse(b, j, r) { // push at an offset from the centre of mass
     for (let k = 0; k < 3; k++) b.vel[k] += j[k] / b.mass;
@@ -52,7 +63,7 @@ export class Physics {
   toLocal(b, x, y, z) { const l = qrot(qconj(b.q), [x - b.pos[0], y - b.pos[1], z - b.pos[2]]); return [l[0] / b.scale + b.com[0], l[1] / b.scale + b.com[1], l[2] / b.scale + b.com[2]]; }
   toWorld(b, x, y, z) { const r = qrot(b.q, [(x - b.com[0]) * b.scale, (y - b.com[1]) * b.scale, (z - b.com[2]) * b.scale]); return [b.pos[0] + r[0], b.pos[1] + r[1], b.pos[2] + r[2]]; }
   filled(b, p) { const l = this.toLocal(b, p[0], p[1], p[2]), x = Math.floor(l[0]), y = Math.floor(l[1]), z = Math.floor(l[2]); return x >= 0 && y >= 0 && z >= 0 && x < b.w && y < b.h && z < b.d && b.a[x + b.w * (y + b.h * z)] !== 0; }
-  // First voxel of a hull hit by the segment a..b, or null. Near misses on small craft count.
+  // First filled cell of a hull hit by the segment a..b, or null. Near misses on small craft count.
   trace(b, a, e, forgive = 0) {
     const dx = e[0] - a[0], dy = e[1] - a[1], dz = e[2] - a[2], L2 = dx * dx + dy * dy + dz * dz + 1e-9, ox = b.pos[0] - a[0], oy = b.pos[1] - a[1], oz = b.pos[2] - a[2];
     const t = clamp((ox * dx + oy * dy + oz * dz) / L2, 0, 1), cx = ox - dx * t, cy = oy - dy * t, cz = oz - dz * t, d = Math.sqrt(cx * cx + cy * cy + cz * cz);
@@ -65,7 +76,7 @@ export class Physics {
   anyCell(b, from) { // a filled cell on the side facing a local point
     let best = null, bd = 1e9; for (let t = 0; t < 90; t++) { const i = (Math.random() * b.a.length) | 0, m = b.a[i]; if (!m) continue; const x = i % b.w, y = ((i / b.w) | 0) % b.h, z = (i / (b.w * b.h)) | 0, d = (x - from[0]) ** 2 + (y - from[1]) ** 2 + (z - from[2]) ** 2; if (d < bd) { bd = d; best = [x, y, z, m]; } } return best;
   }
-  // knock voxels out of a hull around a cell
+  // knock cells out of a hull around a point
   erode(b, cell, r, kick, share = 0.12) {
     let k = 0; const [cx, cy, cz] = cell, R = Math.ceil(r);
     for (let z = Math.max(0, cz - R); z <= Math.min(b.d - 1, cz + R); z++) for (let y = Math.max(0, cy - R); y <= Math.min(b.h - 1, cy + R); y++) for (let x = Math.max(0, cx - R); x <= Math.min(b.w - 1, cx + R); x++) {
@@ -74,7 +85,7 @@ export class Physics {
       b.a[i] = 0; b.n--; k++;
       if (Math.random() < share) { const p = this.toWorld(b, x + 0.5, y + 0.5, z + 0.5); this.chip(p, b.scale, m, b.vel.map((v, j) => v + kick[j] + rnd(-14, 14))); }
     }
-    if (k) b.dirty = true;
+    if (k) b.dirty = b.torn = true;
     return k;
   }
   // pieces that are no longer attached fall away
@@ -96,25 +107,24 @@ export class Physics {
     groups.sort((p, q) => q.length - p.length);
     let lost = 0;
     for (const g of groups.slice(1)) { this.split(b, g, 9, 3); for (const i of g) b.a[i] = 0; lost += g.length; }
-    b.n -= lost; b.dirty = true; return lost;
+    b.n -= lost; b.dirty = b.torn = true; return lost;
   }
-  // turn a set of voxels into a free rigid body
+  // turn a set of cells into a free rigid body
   split(b, cells, push, burn) {
     let x0 = 99, y0 = 99, z0 = 99, x1 = 0, y1 = 0, z1 = 0; const w = b.w, wh = b.w * b.h;
     for (const i of cells) { const x = i % w, y = ((i / w) | 0) % b.h, z = (i / wh) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z; }
-    x1 = Math.min(x1, x0 + 31); y1 = Math.min(y1, y0 + 15); z1 = Math.min(z1, z0 + 31);
-    const W = x1 - x0 + 1, HH = y1 - y0 + 1, D = z1 - z0 + 1, a = new Uint8Array(W * HH * D), over = [];
-    for (const i of cells) { const x = i % w, y = ((i / w) | 0) % b.h, z = (i / wh) | 0; if (x > x1 || y > y1 || z > z1) { over.push(i); continue; } a[x - x0 + W * (y - y0 + HH * (z - z0))] = b.a[i]; }
+    x0 = Math.max(0, x0 - 2); y0 = Math.max(0, y0 - 2); z0 = Math.max(0, z0 - 2); x1 = Math.min(b.w - 1, x1 + 2); y1 = Math.min(b.h - 1, y1 + 2); z1 = Math.min(b.d - 1, z1 + 2); // room for the skin around them
+    const W = x1 - x0 + 1, HH = y1 - y0 + 1, D = z1 - z0 + 1, a = new Uint8Array(W * HH * D), mine = new Uint8Array(b.a.length);
+    for (const i of cells) { const x = i % w, y = ((i / w) | 0) % b.h, z = (i / wh) | 0; mine[i] = 1; a[x - x0 + W * (y - y0 + HH * (z - z0))] = b.a[i]; }
     const loose = (l, p) => { for (const i of l) if (Math.random() < p) { const x = i % w, y = ((i / w) | 0) % b.h, z = (i / wh) | 0; this.chip(this.toWorld(b, x + 0.5, y + 0.5, z + 0.5), b.scale, b.a[i], [b.vel[0] + rnd(-push, push), b.vel[1] + rnd(0, push), b.vel[2] + rnd(-push, push)]); } };
-    loose(over, 0.08);
     if (this.pieces.length > 24) this.drop(0);
-    const slot = cells.length >= 14 ? this.R.alloc(W, HH, D) : null;
+    const slot = cells.length >= 14 ? this.R.alloc() : null;
     if (!slot) { loose(cells, Math.min(1, 10 / cells.length)); return null; }
     const k = measure(a, W, HH, D), c = [k.c[0] + x0, k.c[1] + y0, k.c[2] + z0], pos = this.toWorld(b, ...c), r = [pos[0] - b.pos[0], pos[1] - b.pos[1], pos[2] - b.pos[2]];
     const v = cross(b.om, r), l = Math.hypot(...r) + 0.5;
     const p = { a, w: W, h: HH, d: D, scale: b.scale, slot, com: k.c, n: k.n, rad: k.r * b.scale, I: k.I.map((q) => q * b.scale ** 2), mass: k.n * b.scale ** 3, pos, q: b.q.slice(), ppos: pos.slice(), pq: b.q.slice(),
-      vel: b.vel.map((q, j) => q + v[j] + r[j] / l * push + rnd(-0.35, 0.35) * push), om: b.om.map((q) => q + rnd(-4, 4)), flash: 0, glow: 1, burn, age: 0, hits: 0, wet: 0 };
-    // contact points: the outermost voxel in each diagonal direction
+      vel: b.vel.map((q, j) => q + v[j] + r[j] / l * push + rnd(-0.35, 0.35) * push), om: b.om.map((q) => q + rnd(-4, 4)), flash: 0, glow: 1, burn, age: 0, hits: 0, wet: 0, hull: b.hull, off: [x0, y0, z0], torn: true, half: b.half, panel: b.panel };
+    // contact points: the outermost cell in each diagonal direction
     p.pts = [];
     for (let s = 0; s < 14; s++) {
       const dx = s < 8 ? (s & 1 ? 1 : -1) : s === 8 ? 1.4 : s === 9 ? -1.4 : 0, dy = s < 8 ? (s & 2 ? 1 : -1) : s === 10 ? 1.4 : s === 11 ? -1.4 : 0, dz = s < 8 ? (s & 4 ? 1 : -1) : s === 12 ? 1.4 : s === 13 ? -1.4 : 0;
@@ -122,11 +132,11 @@ export class Physics {
       for (let z = 0, i = 0; z < D; z++) for (let y = 0; y < HH; y++) for (let x = 0; x < W; x++, i++) if (a[i]) { const q = x * dx + y * dy + z * dz; if (q > best) { best = q; bp = [(x + 0.5 - k.c[0]) * b.scale, (y + 0.5 - k.c[1]) * b.scale, (z + 0.5 - k.c[2]) * b.scale]; } }
       p.pts.push(bp);
     }
-    this.R.uploadModel(slot, a, W, HH, D);
-    this.pieces.push(p);
+    const own = owner(b.model), skin = new Uint8Array(W * HH * D); for (let z = 0, i = 0; z < D; z++) for (let y = 0; y < HH; y++) for (let x = 0; x < W; x++, i++) if (mine[own[x + x0 + w * (y + y0 + b.h * (z + z0))]]) skin[i] = 255;
+    this.R.uploadModel(slot, skin, W, HH, D); this.pieces.push(p);
     return p;
   }
-  // break a hull into k chunks plus loose voxels
+  // break a hull into k chunks plus splinters
   shatter(b, k, push, burn = 4) {
     const all = []; for (let i = 0; i < b.a.length; i++) if (b.a[i]) all.push(i);
     if (!all.length) return;
@@ -211,7 +221,7 @@ export class Physics {
     this.ripple(x, z, 2 + k * 2.2, -0.9 * Math.min(1.4, k));
     const n = Math.min(46, 8 + k * 24); for (let i = 0; i < n; i++) { const a = rnd(6.283), v = rnd(2, 9) * Math.sqrt(k + 0.3); this.cube(3, [x + Math.cos(a) * k * 1.4, WL, z + Math.sin(a) * k * 1.4], [Math.cos(a) * v, rnd(7, 19) * Math.sqrt(k + 0.2), Math.sin(a) * v], rnd(0.28, 0.8), [0.62, 0.74, 0.80], 0, rnd(1, 2)); }
   }
-  // ---- loose cubes ---- kinds: 0 solid, 1 fire, 2 smoke, 3 spray, 4 spark
+  // ---- loose bits ---- kinds: 0 solid, 1 fire, 2 smoke, 3 spray, 4 spark
   cube(kind, p, v, s, col, temp, life) {
     const c = this.c, S = this.S; let i = this.next;
     for (let t = 0; t < 40 && c[i * S + 18] > 0; t++) i = (i + 1) % MAX_CUBE;
@@ -221,11 +231,11 @@ export class Physics {
     c[o + 14] = col[0]; c[o + 15] = col[1]; c[o + 16] = col[2]; c[o + 17] = temp; c[o + 18] = life; c[o + 19] = life; c[o + 20] = kind; c[o + 21] = 0; c[o + 22] = 0;
   }
   chip(p, s, m, v) { const k = m * 3, sh = rnd(0.86, 1); this.cube(0, p, v, s * rnd(1, 1.9), [paletteRGB[k] * sh, paletteRGB[k + 1] * sh, paletteRGB[k + 2] * sh], Math.min(6, paletteE[m]) || (Math.random() < 0.1 ? -rnd(1300, 1900) : 0), rnd(1.1, 2.6)); }
-  fire(p, v, s, T, life) { this.cube(1, p, v, s, [1, 1, 1], T, life); }
-  smoke(p, v, s, life) { const g = 0.88; this.cube(2, p, [v[0] + rnd(-2, 2), v[1] + rnd(1, 4), v[2] + rnd(-2, 2)], s, [g, g * 0.97, g * 0.94], 0, life); }
+  fire(p, v, s, T, life) { if (Math.random() < 0.72) this.cube(1, p, v, s, [1, 1, 1], T, life * 1.15); }
+  smoke(p, v, s, life, col) { const g = 0.16; if (col) { this.cube(2, p, v, s, col, 0, life); return; } this.cube(2, p, [v[0] + rnd(-2, 2), v[1] + rnd(1, 4), v[2] + rnd(-2, 2)], s, [g, g * 0.97, g * 0.94], 0, life); }
   spark(p, v, life = rnd(0.2, 0.5)) { this.cube(4, p, v, rnd(0.14, 0.26), [1, 1, 1], rnd(2300, 3400), life); }
   stepCubes(dt, eye, ox, oz) {
-    const c = this.c, S = this.S, out = this.out; let n = 0; if (!this.live) return 0;
+    const c = this.c, S = this.S, out = this.out; let n = 0, np = 0; this.nPuffs = 0; if (!this.live) return 0; const P = this.puffs;
     for (let i = 0; i < MAX_CUBE; i++) {
       const o = i * S; if (c[o + 18] <= 0) continue;
       c[o + 18] -= dt; if (c[o + 18] <= 0 || Math.abs(c[o] - eye[0]) > 360 || Math.abs(c[o + 2] - eye[2]) > 360) { c[o + 18] = 0; continue; }
@@ -233,7 +243,6 @@ export class Physics {
       const px = c[o], py = c[o + 1], pz = c[o + 2];
       const drag = kind === 1 ? 3.4 : kind === 2 ? 2.2 : kind === 4 ? 1.5 : 0.35 + 0.012 * Math.hypot(vx, vy, vz) / Math.max(s, 0.3), k = Math.max(0, 1 - drag * dt);
       vx *= k; vz *= k; vy = vy * k - (kind === 1 ? -9 : kind === 2 ? -3.5 : kind === 4 ? G * 0.6 : G) * dt;
-      let e = 0, r = c[o + 14], g = c[o + 15], b = c[o + 16], st = 0;
       if (!c[o + 22]) {
         let x = px + vx * dt, y = py + vy * dt, z = pz + vz * dt;
         if ((kind === 0 || kind === 3 || kind === 4) && y < 96) {
@@ -257,22 +266,24 @@ export class Physics {
         let a0 = qx + wx * qw + wy * qz - wz * qy, a1 = qy - wx * qz + wy * qw + wz * qx, a2 = qz + wx * qy - wy * qx + wz * qw, a3 = qw - wx * qx - wy * qy - wz * qz; const l = 1 / Math.sqrt(a0 * a0 + a1 * a1 + a2 * a2 + a3 * a3);
         c[o + 4] = a0 * l; c[o + 5] = a1 * l; c[o + 6] = a2 * l; c[o + 7] = a3 * l;
       }
-      if (kind === 1 || kind === 4) { // glowing gas cools as it expands
-        const T = c[o + 17] * (kind === 1 ? 1 - age * 0.62 : 1 - age * 0.45); const bb = blackbody(T); r = bb[0]; g = bb[1]; b = bb[2]; e = bb[3];
-        if (kind === 1) { s *= (0.55 + 0.9 * Math.sqrt(age)) * (1 - age) ** 0.6; }
-        else { s *= 1 - age * 0.6; st = 1 + Math.hypot(vx, vy, vz) * 0.11; }
-      } else if (kind === 2) s *= 0.72 * (1 - age) ** 0.7 * Math.min(1, 0.4 + age * 5); // a puff swells, then shrinks to nothing
-      else { s *= 0.62 * Math.min(1, (1 - age) * 5); if (c[o + 17] > 0) e = c[o + 17] * (1 - age); else if (c[o + 17] < 0) { const bb = blackbody(-c[o + 17] * (1 - age * 0.6)); const h = bb[3] * 0.5; e = h; if (h > 0.3) { r = bb[0]; g = bb[1]; b = bb[2]; } } }
-      const w = n * 16; out[w] = c[o] - ox; out[w + 1] = c[o + 1]; out[w + 2] = c[o + 2] - oz; out[w + 3] = s;
-      if (st > 0) { const l = Math.hypot(vx, vy, vz) + 1e-6, ax = -vy / l, ay = vx / l, az = 1 + vz / l; const m = Math.hypot(ax, ay, az) + 1e-6; out[w + 4] = ax / m; out[w + 5] = ay / m; out[w + 6] = 0; out[w + 7] = az / m; }
-      else { out[w + 4] = c[o + 4]; out[w + 5] = c[o + 5]; out[w + 6] = c[o + 6]; out[w + 7] = c[o + 7]; }
-      out[w + 8] = Math.min(1, r); out[w + 9] = Math.min(1, g); out[w + 10] = Math.min(1, b); out[w + 11] = e;
-      out[w + 12] = c[o] - px; out[w + 13] = c[o + 1] - py; out[w + 14] = c[o + 2] - pz; out[w + 15] = st; n++;
+      if (kind !== 0) { // gas and spray: soft puffs that swell as they go
+        let e = 0, r = c[o + 14], g = c[o + 15], b = c[o + 16], k = 1; const sd = (i * 0.6180339) % 1;
+        if (kind === 1) { const bb = blackbody(c[o + 17] * (1 - age * 0.5)); r = bb[0]; g = bb[1]; b = bb[2]; e = Math.min(7, bb[3] * 0.34); s *= 1.15 + 1.75 * Math.sqrt(age); }
+        else if (kind === 4) { const bb = blackbody(c[o + 17] * (1 - age * 0.45)); r = bb[0]; g = bb[1]; b = bb[2]; e = Math.min(14, bb[3]) * (1 - age); s *= 0.42 * (1 - age * 0.6); }
+        else if (kind === 2) { s *= 1.1 + 2.2 * Math.sqrt(age); k = 0.72 * Math.min(1, age * 9 + 0.2); }
+        else { s *= 1.3 + 1.5 * age; k = 0.85; }
+        const w = np++ * 16; P[w] = c[o] - ox; P[w + 1] = c[o + 1]; P[w + 2] = c[o + 2] - oz; P[w + 3] = s; P[w + 4] = vx; P[w + 5] = vy; P[w + 6] = vz; P[w + 7] = sd; P[w + 8] = r; P[w + 9] = g; P[w + 10] = b; P[w + 11] = e; P[w + 12] = kind; P[w + 13] = age; P[w + 14] = sd * 6.283 + age * (sd - 0.5) * 2; P[w + 15] = k; continue;
+      }
+      let e = 0, r = c[o + 14], g = c[o + 15], b = c[o + 16]; s *= 0.62 * Math.min(1, (1 - age) * 5); if (c[o + 17] > 0) e = c[o + 17] * (1 - age); else if (c[o + 17] < 0) { const bb = blackbody(-c[o + 17] * (1 - age * 0.6)), h = bb[3] * 0.5; e = h; if (h > 0.3) { r = bb[0]; g = bb[1]; b = bb[2]; } }
+      const w = n * 16; out[w] = c[o] - ox; out[w + 1] = c[o + 1]; out[w + 2] = c[o + 2] - oz; out[w + 3] = s; out[w + 4] = c[o + 4]; out[w + 5] = c[o + 5]; out[w + 6] = c[o + 6]; out[w + 7] = c[o + 7];
+      out[w + 8] = Math.min(1, r); out[w + 9] = Math.min(1, g); out[w + 10] = Math.min(1, b); out[w + 11] = e; out[w + 12] = c[o] - px; out[w + 13] = c[o + 1] - py; out[w + 14] = c[o + 2] - pz; out[w + 15] = i % 97; n++;
     }
-    this.live = n; return n;
+    this.live = n + np; this.nPuffs = np; return n;
   }
+  // furthest first, so near smoke covers far smoke
+  sortPuffs(cam, ox, oz) { const P = this.puffs, n = this.nPuffs, O = this.order, S = this.sorted, F = cam.F, d = new Float32Array(n), x = cam.p[0] - ox, y = cam.p[1], z = cam.p[2] - oz; O.length = n; for (let i = 0; i < n; i++) { O[i] = i; d[i] = (P[i * 16] - x) * F[0] + (P[i * 16 + 1] - y) * F[1] + (P[i * 16 + 2] - z) * F[2]; } O.sort((a, b) => d[b] - d[a]); for (let i = 0; i < n; i++) S.set(P.subarray(O[i] * 16, O[i] * 16 + 16), i * 16); return S; }
   clear() { this.c.fill(0); while (this.pieces.length) this.drop(0); this.drops.length = 0; }
-  flush(list) { for (const b of list) if (b?.dirty && b.slot) { b.dirty = false; this.R.uploadModel(b.slot, b.a, b.w, b.h, b.d); } }
+  flush(list) { for (const b of list) if (b?.dirty && b.slot) { b.dirty = false; const own = owner(b.model), n = b.a.length, k = this.skin || (this.skin = new Uint8Array(65536)); for (let i = 0; i < n; i++) k[i] = b.a[own[i]] ? 255 : 0; this.R.uploadModel(b.slot, k.subarray(0, n), b.w, b.h, b.d); } }
 }
 function pick3(p) { return p.pos.map((v) => v + rnd(-0.4, 0.4) * p.rad); }
 // colour and brightness of hot matter at a temperature in kelvin

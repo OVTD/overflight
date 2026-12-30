@@ -13,14 +13,14 @@ const wait = () => new Promise((r) => requestAnimationFrame(r));
 
 // ---------- picture quality ----------
 const Q = { mode: store.get('quality', 'auto'), scale: 1, tier: 1, times: [], hold: 0, ceil: 1, up: 0, capped: false };
-const TIERS = [{ cap: 1.25, px: 0.7e6, s: 0.52, lo: 0.38, hi: 0.7 }, { cap: 1.75, px: 1.2e6, s: 0.56, lo: 0.38, hi: 0.85 }, { cap: 2, px: 2.6e6, s: 0.64, lo: 0.42, hi: 1 }];
+const TIERS = [{ cap: 1.25, px: 0.9e6, s: 0.66, lo: 0.45, hi: 0.85 }, { cap: 1.75, px: 1.6e6, s: 0.74, lo: 0.45, hi: 1 }, { cap: 2, px: 3.2e6, s: 0.80, lo: 0.50, hi: 1 }];
 function setTier(t) { Q.tier = t; Q.scale = TIERS[t].s; Q.ceil = TIERS[t].hi; Q.hold = 120; Q.times.length = 0; if (R) { R.q = t; fit(); } }
 function pickTier() { setTier(Q.mode === 'low' ? 0 : Q.mode === 'high' ? 2 : coarse ? 1 : 2); Q.capped = false; Q.was = 0; }
 function fit() {
   const w = canvas.clientWidth || innerWidth, h = canvas.clientHeight || innerHeight, T = TIERS[Q.tier]; let d = Math.min(devicePixelRatio || 1, T.cap); d *= Math.min(1, Math.sqrt(T.px / (w * h * d * d)));
   R.resize(w * d, h * d, Q.scale); game.aspect = w / h;
 }
-function pace(ms) { // keep it smooth: trade ray resolution for frame rate
+function pace(ms) { // keep it smooth: trade resolution for frame rate
   if (Q.hold-- > 0 || document.hidden || ms > 250) return; Q.times.push(ms); if (Q.times.length < 45) return;
   const a = Q.times.sort((x, y) => x - y)[26]; Q.times.length = 0; const T = TIERS[Q.tier];
   if (a > 19.5 && !Q.capped) {
@@ -32,9 +32,9 @@ function pace(ms) { // keep it smooth: trade ray resolution for frame rate
 
 // ---------- building a place ----------
 const bar = (v) => { $('bar').style.transform = `scaleX(${v})`; };
-async function build(progress) { // terrain first, then let the light settle
+async function build(progress) { // terrain first, then a few frames for the picture to settle
   let p = 1, all = 0, n = 0; while (p > 0 && n++ < 1500) { p = game.build(game.me.pos, 30); all = Math.max(all, p); game.world.upload(24); progress?.(1 - p / all); if (p < 60 && !progress) break; await wait(); }
-  for (let i = 0; i < 9; i++) { const f = game.frame(0); f.probeOnly = true; f.warm = 8; R.render(f); await wait(); }
+  for (let i = 0; i < 4; i++) { R.render(game.frame(0)); await wait(); }
 }
 async function enter(biome, first) {
   busy = true; $('boss').classList.remove('on'); if (!first) { root.classList.add('dark'); await new Promise((r) => setTimeout(r, 260)); }
@@ -170,7 +170,7 @@ const fail = (t) => { $('loadText').textContent = t; $('load').classList.add('ba
   show('load'); flipSound = toggle('sound', 'sound', true, (v) => (v ? 'Sound on' : 'Sound off'), (v) => sfx.mute(!v)); toggle('invert', 'invert', false, (v) => (v ? 'Up dives' : 'Up climbs'), (v) => { invert = v; }); toggle('dive', 'dive', true, (v) => (v ? 'Up dives' : 'Up climbs'), (v) => { dive = v; }); // keys push like a stick, a finger or mouse points
   try {
     R = new Renderer(canvas); game = new Game(R, (k, p, pos) => { const d = pos && game.me ? dist(pos, game.me.pos) : 0; sfx.play(k, p, clamp(1.15 - d / 260, 0.08, 1)); }); await wait(); bar(0.04); await R.compile((v) => bar(0.04 + v * 0.46));
-  } catch (e) { console.error(e); return fail(['webgl2', 'float', 'size'].includes(e.message) ? 'This browser cannot run the ray tracer. Try a current version of Chrome, Safari, Edge or Firefox.' : 'The ray tracer could not start on this device.'); }
+  } catch (e) { console.error(e); return fail(['webgl2', 'float', 'size'].includes(e.message) ? 'This browser cannot draw the game. Try a current version of Chrome, Safari, Edge or Firefox.' : 'The graphics could not start on this device.'); }
   toggle('quality', 'quality', 'auto', (v) => ({ auto: 'Detail auto', high: 'Detail high', low: 'Detail low' }[v]), (v) => { Q.mode = v; pickTier(); }); place = clamp(store.get('place', 0) | 0, 0, ENV.length - 1); mark(); await enter(place, true); best(); show('menu'); new ResizeObserver(fit).observe(canvas); requestAnimationFrame(loop);
   window.overflight = { game, R, step, enter, build, Q, fit, show, sfx, keys, learned };
 })();

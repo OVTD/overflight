@@ -1,4 +1,5 @@
-// Ship hulls, modelled in voxels. Every nose points to +z.
+// What can be hit: each craft as a small grid of filled cells, used for collisions, damage and weight.
+// It is never drawn. hulls.js holds the smooth hull you see, in the same coordinates. Every nose points to +z.
 import { M } from './palette.js';
 
 export class Model {
@@ -6,7 +7,7 @@ export class Model {
     this.w = w; this.h = h; this.d = d; this.scale = scale;
     this.a = new Uint8Array(w * h * d);
     this.cx = (w - 1) / 2;
-    this.guns = []; // muzzle points in voxels from the centre: [x, z]
+    this.guns = []; // muzzle points in cells from the centre: [x, z]
     this.jets = [];
   }
   i(x, y, z) { return x + this.w * (y + this.h * z); }
@@ -48,7 +49,7 @@ const curve = (pts) => (t) => { // smooth profile through [t, ...values] stops
   return pts[pts.length - 1].slice(1);
 };
 
-function player() { // twice as finely cut as anything else, because you look at it the whole time
+function player() { // the finest grid, because you look at the damage the whole time
   const m = new Model(53, 16, 57, 0.085);
   for (let dx = 4; dx <= 25; dx++) { // one swept wing, thinning to the tip
     const t = (dx - 4) / 21, le = Math.round(37 - 22 * t ** 0.85), te = Math.round(8 + 5 * t), th = Math.max(1, Math.round(3.4 - 2.8 * t)), y0 = Math.round(6 - t * 1.6);
@@ -159,7 +160,7 @@ function ring() {
   for (let i = 0; i < 12; i++) { const a = i * Math.PI / 6; const x = Math.round(30 + Math.cos(a) * 25), z = Math.round(30 + Math.sin(a) * 25); for (let k = -1; k < 2; k++) for (let j = -1; j < 2; j++) { m.set(x + k, 10, z + j, M.carbon); m.set(x + k, 11, z + j, k || j ? M.carbon : M.eye); } m.guns.push([Math.cos(a) * 28, Math.sin(a) * 28]); }
   return m;
 }
-function pickup(col) { // one plain glowing cube
+function pickup(col) {
   const m = new Model(5, 5, 5, 0.62); m.a.fill(col); return m;
 }
 export const MODELS = {

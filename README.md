@@ -2,9 +2,9 @@
 
 ![The plane banking through the canyon with three red craft ahead](preview.jpg)
 
-A flight shooter in the browser. You fly a small plane through five voxel places, dodge what is fired at you, pick up weapons and fight one large craft in each place.
+A flight shooter in the browser. You fly a small jet through five places, dodge what is fired at you, pick up weapons and fight one large craft in each place.
 
-Every frame is ray traced in WebGL 2: shadows, reflections, water and the light that bounces between walls. There are no libraries and no build step.
+Everything is drawn in plain WebGL 2: smooth terrain, modelled craft that tear and break apart, real shadows, water that mirrors what is above it, and paint and glass that reflect the scenery around them. There are no libraries, no downloaded models or textures, and no build step.
 
 ## Controls
 
@@ -55,9 +55,13 @@ A current Chrome, Edge, Safari or Firefox and a graphics chip with WebGL 2. The 
 | `js/main.js` | Start-up, controls, menus and picture quality |
 | `js/game.js` | Flight, enemies, weapons, autopilot and camera |
 | `js/physics.js` | Debris, collisions, fire and smoke |
-| `js/render.js`, `js/shaders.js` | The ray tracer |
-| `js/world.js`, `js/gen.js`, `js/worker.js` | Terrain, built in the background as you fly |
-| `js/models.js`, `js/palette.js`, `js/env.js` | Craft, colours, and the light in each place |
+| `js/render.js`, `js/shaders.js` | The renderer: shadows, reflections, lighting, water, sky, fire and smoke |
+| `js/gen.js`, `js/world.js`, `js/worker.js` | Terrain and everything on it, built in the background as you fly |
+| `js/hulls.js` | The craft you see |
+| `js/models.js` | The invisible grids that decide what a shot hits and what breaks off |
+| `js/props.js` | Trees, rocks, houses, bridges, boats, lamps and cars |
+| `js/shape.js` | The small modelling kit those are built with |
+| `js/palette.js`, `js/env.js` | Colours and materials, and the light in each place |
 | `js/audio.js` | Sound, made in the browser |
 
 The typeface is [B612](https://github.com/polarsys/b612), under the SIL Open Font License (`fonts/OFL.txt`).

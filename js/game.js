@@ -2,10 +2,10 @@
 import { Physics, blackbody, G } from './physics.js';
 import { M } from './palette.js';
 import { MODELS } from './models.js';
-import { ENV, ambient, veil } from './env.js';
+import { ENV, veil } from './env.js';
 import { World, WL, TOPS } from './world.js';
 import { BIOMES } from './gen.js';
-import { MAX_SHOT, MAX_CUBE } from './render.js';
+import { MAX_SHOT } from './render.js';
 import { clamp, lerp, smooth, rnd, pick, cross, qmul, qconj, qx, qy, qz, qrot, qspin, qnorm, qslerp, qlook, add, sub, dot, len, unit, dist } from './math.js';
 
 export const SECTOR = 60, MAXP = 6, MAXHP = 5;
@@ -19,6 +19,7 @@ const SPEC = {
   manta: { hp: 1100, score: 10000, acc: 70, boss: 1, title: 'Manta', d: 165, y: 6 }, carrier: { hp: 1400, score: 12000, acc: 60, boss: 1, title: 'Carrier', d: 150, y: -34 }, ring: { hp: 1400, score: 14000, acc: 60, boss: 1, title: 'Halo', spin: 0.3, d: 170, y: 8 },
 };
 const BOSS = ['manta', 'ring', 'carrier', 'manta', 'ring'];
+const DUST = [[0.16, 0.16, 0.17], [0.30, 0.26, 0.19], [0.52, 0.47, 0.36], [0.56, 0.33, 0.20], [0.80, 0.85, 0.92]]; // what a crash throws up in each place
 const START = [[36, 74, 0], [0, 44, 0], [0, 40, 0], [18, 46, 0], [0, 48, 0]]; // where each flight begins
 const limit = (v, m) => { const l = len(v); return l > m ? v.map((x) => x * m / l) : v; };
 
@@ -29,7 +30,7 @@ export class Game {
     this.ph = new Physics(R, this.world, { onCrash: (p, r) => this.onCrash(p, r), onSplash: (p) => this.sfx('splash', clamp(p.n / 500, 0.2, 1), p.pos) });
     this.t = 0; this.aspect = 1; this.trauma = 0; this.slow = 0; this.hurt = 0; this.white = 0; this.events = []; this.state = 'menu';
     this.stick = { x: 0, y: 0 }; this.throttle = 0.45; this.trigger = false; this.calm = 1; this.still = false; this.auto = false; this.plan = { x: 0, y: 0, t: 0 };
-    this.sbuf = new Float32Array(MAX_SHOT * 16); this.zero();
+    this.sbuf = new Float32Array(MAX_SHOT * 16); this.cars = new Float32Array(8 * 700); this.zero();
   }
   zero() { this.foes = []; this.picks = []; this.shots = []; this.eb = []; this.missiles = []; this.lights = []; this.timers = []; this.shocks = []; this.wave = null; this.boss = null; this.trail = []; }
   emit(k, v) { this.events.push([k, v]); }
@@ -282,7 +283,7 @@ export class Game {
   pulse() {
     const m = this.me; if (this.state !== 'play' || !m || m.dead || this.charge < 1) return; this.charge = 0; this.wave = { p: m.pos.slice(), v: m.vel.slice(), r: 3, hit: new Set() }; this.sfx('pulse'); this.trauma = Math.min(1, this.trauma + 0.35); m.inv = Math.max(m.inv, 1.2); this.lights.push({ p: m.pos.slice(), v: m.vel.slice(), c: [0.55, 0.8, 1], i: 1600, k: 2.4, r: 150 }); this.shocks.push({ p: m.pos.slice(), v3: m.vel, t: 0, k: 1.4, v: 120 });
   }
-  onCrash(p, r) { const s = clamp(r * 0.4, 0.8, 2.6); this.boom([p[0], p[1] + 1, p[2]], s, 2500, [0, 6, 0]); for (let i = 0; i < r * 3; i++) { const a = rnd(6.283), v = rnd(3, 13); this.ph.smoke([p[0] + Math.cos(a) * r, p[1] + 1, p[2] + Math.sin(a) * r], [Math.cos(a) * v, rnd(1, 6), Math.sin(a) * v], rnd(1.2, 2.6), rnd(1.2, 2.6)); } }
+  onCrash(p, r) { const s = clamp(r * 0.4, 0.8, 2.6); this.boom([p[0], p[1] + 1, p[2]], s, 2500, [0, 6, 0]); for (let i = 0; i < r * 3; i++) { const a = rnd(6.283), v = rnd(3, 13); this.ph.smoke([p[0] + Math.cos(a) * r, p[1] + 1, p[2] + Math.sin(a) * r], [Math.cos(a) * v, rnd(1, 6), Math.sin(a) * v], rnd(1.2, 2.6), rnd(1.2, 2.6), DUST[this.world.biome]); } }
   // climb into cloud, swap the world underneath, come out over the next place
   travel() { if (this.state !== 'play' || this.me.dead) return; this.phase = 'climb'; this.ct = 0; this.eb = []; this.sfx('travel'); }
 
@@ -300,7 +301,7 @@ export class Game {
       if (!m.dead && d < b.rad + 8 && !this.ram(b) && !b.spec.boss && !b.dead) { const c = ph.trace(b, m.ppos, add(m.pos, m.vel, dt), 1.2); if (c) { const n = unit(sub(m.pos, b.pos)); this.hit(b, b.spec.boss ? 8 : 16, n.map((v) => -v), c, m.pos); m.vel = add(m.vel, n, 34); this.wound(n, 1); } }
     }
     for (let i = 0; i < this.foes.length; i++) for (let j = i + 1; j < this.foes.length; j++) { const a = this.foes[i], b = this.foes[j], v = sub(b.pos, a.pos), r = (a.rad + b.rad) * 0.9, d = len(v); if (d < r && d > 0.1) { const f = (r - d) * 34 * dt / d, s = a.mass + b.mass; a.vel = add(a.vel, v, -f * b.mass / s); b.vel = add(b.vel, v, f * a.mass / s); } }
-    this.stepShots(dt); this.stepRounds(dt); this.stepMissiles(dt); this.stepPicks(dt); this.stepPulse(dt);
+    this.stepShots(dt); this.stepRounds(dt); this.stepMissiles(dt); this.stepPicks(dt); this.stepPulse(dt); this.world.cool(dt);
     for (const l of this.lights) { l.i *= Math.exp(-dt * l.k); if (l.v) l.p = add(l.p, l.v, dt); } this.lights = this.lights.filter((l) => l.i > 2); for (const s of this.shocks) { s.t += dt; if (s.v3) s.p = add(s.p, s.v3, dt); } this.shocks = this.shocks.filter((s) => s.t < 1.1);
     ph.stepPieces(dt, m.pos); if (!m.dead) for (const p of ph.pieces) if (p.n > 40 && dist(p.pos, m.pos) < p.rad + 5) this.brush(p);
     this.camQ = qslerp(this.camQ, this.aim, 1 - Math.exp(-dt * 7.5)); ph.flush([...this.foes, ...this.picks, m]);
@@ -330,7 +331,7 @@ export class Game {
   }
   stepPicks(dt) {
     const m = this.me, order = ['fan', 'lance', 'seek']; for (const b of [...this.picks]) { b.t += dt; b.ppos = b.pos.slice(); b.pq = b.q; const to = sub(m.pos, b.pos), d = len(to) + 0.1; if (!m.dead && d < 5.5) { this.take(b); this.ph.free(b); this.picks.splice(this.picks.indexOf(b), 1); continue; } const want = add(m.vel, to, (14 + 50 * clamp(1 - d / 50, 0, 1) + b.t * 3) / d); b.vel = add(b.vel, sub(want, b.vel), Math.min(1, dt * 3)); b.pos = add(b.pos, b.vel, dt); b.pos[1] = Math.max(b.pos[1], this.world.ground(b.pos[0], b.pos[2]) + 3); b.q = qspin(b.q, b.om, dt);
-      if (b.type !== 'hull' && b.t > 2.2 * b.c) { b.c++; b.type = order[(order.indexOf(b.type) + 1) % 3]; b.model = MODELS[PK[b.type]]; b.a.set(b.model.a); b.dirty = true; b.flash = 0.6; } b.flash = Math.max(0, b.flash - dt * 3); if (b.t > 30) { this.ph.free(b); this.picks.splice(this.picks.indexOf(b), 1); } }
+      if (b.type !== 'hull' && b.t > 2.2 * b.c) { b.c++; b.type = order[(order.indexOf(b.type) + 1) % 3]; b.model = MODELS[PK[b.type]]; b.a.set(b.model.a); b.hull = PK[b.type]; b.flash = 0.6; } b.flash = Math.max(0, b.flash - dt * 3); if (b.t > 30) { this.ph.free(b); this.picks.splice(this.picks.indexOf(b), 1); } }
   }
   stepPulse(dt) {
     const w = this.wave; if (!w) return; w.r += 150 * dt; w.p = add(w.p, w.v, dt); if (w.r > 230) { this.wave = null; return; } for (const e of this.eb) if (dist(e.p, w.p) < w.r) { e.dead = true; this.score += 10; this.ph.spark(e.p, add(e.v, sub(e.p, w.p), 0.8), 0.4); }
@@ -347,19 +348,20 @@ export class Game {
     return { p, R, U, F, fx: fy / a, fy };
   }
   project(p) { const c = this.cam, d = sub(p, c.p), w = dot(d, c.F); return [dot(d, c.R) * c.fx / Math.abs(w) * 0.5 + 0.5, dot(d, c.U) * c.fy / Math.abs(w) * 0.5 + 0.5, w]; }
-  traffic(out, n, ox, oz, dz) { // street and air traffic over the city
-    const T = this.t, W = this.world, c = this.cam.p, F = this.cam.F, put = (x, y, z, s, st, r, g, b, e, v) => { if (n >= MAX_CUBE - 2) return; const w = n++ * 16; out[w] = x - ox; out[w + 1] = y; out[w + 2] = z - oz; out[w + 3] = s; out[w + 4] = out[w + 5] = out[w + 6] = 0; out[w + 7] = 1; out[w + 8] = r; out[w + 9] = g; out[w + 10] = b; out[w + 11] = e; out[w + 12] = out[w + 13] = 0; out[w + 14] = v; out[w + 15] = st; };
-    for (let cx = Math.floor((c[0] - 150) / 32); cx <= Math.floor((c[0] + 150) / 32); cx++) { const cm = ((cx % 8) + 8) % 8; if (cm === 1) continue; for (const [lvl, base] of [[0, cm === 7 ? 26.5 : 12.4], [1, 47]]) for (const lane of [0, 1]) { if (lvl && (cx + lvl) % 2) continue; const dir = lane ? 1 : -1, x = cx * 32 + (lane ? 6.1 : 2.3), v = dir * (lvl ? 30 : cm === 7 ? 26 : 13) * (1 + (cm * 7 % 5) * 0.09), gap = lvl ? 46 : 36, off = v * T + cm * 11 + lane * 17 + lvl * 23;
-      for (let k = Math.floor((c[2] - 190 - off) / gap); k <= Math.ceil((c[2] + 190 - off) / gap); k++) { const id = ((k * 73 + cm * 31 + lane * 17) % 11 + 11) % 11; if (id < 3) continue; const z = k * gap + off + id * 1.7, y = base + (lvl ? id * 0.5 : 0); if ((x - c[0]) * F[0] + (y - c[1]) * F[1] + (z - c[2]) * F[2] < -4 || Math.hypot(x - c[0], z - c[2]) > 185 || (lvl && Math.hypot(x - c[0], y - c[1], z - c[2]) < 26) || W.solid(x, y + 0.5, z) || (!lvl && !W.solid(x, y - 0.9, z))) continue; const q = 0.035;
-        put(x, y + 0.35, z, 1.6, 2.2, q, q, q * 1.05, 0, v * dz); put(x, y + 1, z - dir * 0.3, 1.15, 1.5, 0.015, 0.02, 0.025, 0, v * dz); for (const s of [-0.5, 0.5]) { put(x + s, y + 0.3, z + dir * 1.8, 0.38, 1, 1, 0.92, 0.78, 16, v * dz); put(x + s, y + 0.35, z - dir * 1.8, 0.38, 1, 1, 0.05, 0.03, 9, v * dz); } } } }
+  traffic(ox, oz, dt, glow) { // cars in the streets and in the lanes above them; returns how many are in sight
+    const T = this.t, W = this.world, c = this.cam.p, F = this.cam.F, C = this.cars; let n = 0;
+    for (let cx = Math.floor((c[0] - 170) / 32); cx <= Math.floor((c[0] + 170) / 32); cx++) { const cm = ((cx % 8) + 8) % 8; if (cm === 1) continue; if (cm !== 7) for (let k = Math.floor((c[2] - 130) / 40); k <= Math.ceil((c[2] + 130) / 40); k++) for (const l of [17.5, 31.5]) for (const s of [1.55, 7.45]) { const p = [cx * 32 + s, 17.45, k * 40 + l], d = dist(p, c); if (d < 130) glow(p, [1, 0.58, 0.26], 1.5, 0.9 * Math.min(1, (130 - d) / 40)); } for (const [lvl, base] of [[0, cm === 7 ? 26 : 12], [1, 47]]) for (const lane of [0, 1]) { if (lvl && (cx + lvl) % 2) continue; const dir = lane ? 1 : -1, x = cx * 32 + (lane ? 6.1 : 2.9), v = dir * (lvl ? 30 : cm === 7 ? 26 : 13) * (1 + (cm * 7 % 5) * 0.09), gap = lvl ? 46 : 36, off = v * T + cm * 11 + lane * 17 + lvl * 23;
+      for (let k = Math.floor((c[2] - 210 - off) / gap); k <= Math.ceil((c[2] + 210 - off) / gap); k++) { const id = ((k * 73 + cm * 31 + lane * 17) % 11 + 11) % 11; if (id < 3 || n > 690) continue; const z = k * gap + off + id * 1.7, y = base + (lvl ? id * 0.5 : 0), dx = x - c[0], dy = y - c[1], dz = z - c[2]; if (dx * F[0] + dy * F[1] + dz * F[2] < -4 || Math.hypot(dx, dz) > 215 || (lvl && Math.hypot(dx, dy, dz) < 26) || W.solid(x, y + 0.5, z) || (!lvl && !W.solid(x, y - 0.9, z))) continue;
+        const o = n++ * 8; C[o] = x - ox; C[o + 1] = y; C[o + 2] = z - oz; C[o + 3] = C[o + 6] = 1; C[o + 4] = lane ? 0 : Math.PI; C[o + 5] = id / 11; C[o + 7] = v * dt; for (const s of [-0.54, 0.54]) { glow([x + s, y + 0.52, z + dir * 2.0], [1, 0.90, 0.74], 0.85, 2.6); glow([x + s, y + 0.55, z - dir * 2.0], [1, 0.05, 0.03], 0.6, 1.9); } } } }
     return n;
   }
   frame(time) {
-    const cam = this.camera(), prev = this.cut ? cam : this.prev || cam; this.prev = cam; this.cam = cam; const m = this.me, ph = this.ph, ox = Math.round(cam.p[0] / 2048) * 2048, oz = Math.round(cam.p[2] / 2048) * 2048, dt = this.dtFrame || 0, env = this.env; let nc = ph.stepCubes(dt, m.pos, ox, oz); if (this.world.biome === 0) nc = this.traffic(ph.out, nc, ox, oz, dt); this.dtFrame = 0;
+    const cam = this.camera(), prev = this.cut ? cam : this.prev || cam; this.prev = cam; this.cam = cam; const m = this.me, ph = this.ph, ox = Math.round(cam.p[0] / 2048) * 2048, oz = Math.round(cam.p[2] / 2048) * 2048, dt = this.dtFrame || 0, env = this.env; const nc = ph.stepCubes(dt, m.pos, ox, oz), puffs = ph.sortPuffs(cam, ox, oz); this.dtFrame = 0;
     const objs = [], shown = !m.dead && this.arm > 0.3; if (shown) { // squeezed against a wall, look out past the ship, not at its insides
       m.flash = m.inv > 0 && m.hurt ? 0.34 * (0.5 + 0.5 * Math.sin(this.t * 34)) : 0; objs.push(m); } objs.push(...this.foes, ...this.picks, ...ph.pieces); const S = this.sbuf; let ns = 0;
     const put = (p, l, d, w, k, sp, c, pw) => { if (ns < MAX_SHOT) S.set([p[0] - ox, p[1], p[2] - oz, l, d[0], d[1], d[2], w, c[0], c[1], c[2], pw, k, sp, 0, 0], ns++ * 16); };
     const flame = (b, c, k) => { const d = qrot(b.q, [0, 0, 1]); for (const [x, z, s] of b.model.jets) { const p = ph.toWorld(b, b.model.w / 2 + x, b.com[1], b.model.d / 2 + z), l = k * s * b.scale * 3.6 * (0.86 + 0.24 * Math.random()); put(add(p, d, -l * 0.94), l, d, s * b.scale * 1.9, 2, 0, c, 4.2); } };
+    const nCars = this.world.biome === 0 ? this.traffic(ox, oz, dt, (p, c, r, k) => put(p, 0, [0, 0, 1], r, 3, 0, c, k)) : 0;
     for (const b of this.foes) if (b.model.jets.length) flame(b, [1.0, 0.30, 0.14], 0.8); const lights = [...this.lights].sort((a, b) => b.i - a.i).slice(0, 5).map((l) => ({ p: l.p, r: l.r, c: l.c, i: l.i }));
     if (shown) { const n = qrot(m.q, [0, 0, 1]); flame(m, [0.62, 0.84, 1.0], 0.9 + m.thr * 1.5);  lights.push({ p: add(m.pos, n, -3.4), r: 16, c: [0.3, 0.68, 1], i: 5 + m.thr * 7 }); }
     for (let i = 1; i < this.trail.length; i++) { const a = this.trail[i - 1], b = this.trail[i], g = Math.min(a[2], b[2]) * (i / this.trail.length); if (g > 0.02) for (const s of [0, 1]) { const d = sub(b[s], a[s]), l = len(d); if (l > 0.01) put(add(a[s], d, 0.5), l * 0.5, d.map((v) => v / l), 0.045 + (1 - i / this.trail.length) * 0.10, 4, g * 0.42, [1, 1, 1], 0.33); } }
@@ -368,7 +370,7 @@ export class Game {
     if (this.wave) put(this.wave.p, 0, [0, 0, 1], this.wave.r, 6, 0, MINE, 1.7 * (1 - this.wave.r / 235));
     const sh = this.shocks.slice(-4).map((s) => { const u = this.project(s.p); return u[2] > 1 ? [u[0], u[1], s.t * s.v * cam.fy / u[2] * 0.5, s.k * (1 - s.t / 1.1)] : [0, 0, 0, 0]; }), cut = this.cut > 0; if (cut) this.cut--; const calm = this.calm; this.calm = 0;
     const van = this.project(add(cam.p, unit(m.vel), 500)), v01 = clamp((len(m.vel) - 58) / (FAST - 58), 0, 1.5), rush = this.still || this.state === 'menu' ? 0 : v01 * v01 * 0.07;
-    return { cam, prev, ox, oz, env, time, objs, cubes: ph.out, nCubes: nc, shots: S, nShots: ns, lights, drops: ph.drops, shocks: sh, hurt: this.hurt, cut, calm, white: this.white, veil: veil(env), amb: ambient(env), top: TOPS[this.world.biome], win: [Math.round(cam.p[0] / 32) * 32 - ox, Math.round(cam.p[2] / 32) * 32 - oz, 204, 830], rush: [van[2] > 0 ? van[0] : 0.5, van[2] > 0 ? van[1] : 0.5, rush] };
+    return { cam, prev, ox, oz, env, time, objs, biome: this.world.biome, cubes: ph.out, nCubes: nc, puffs, nPuffs: ph.nPuffs, cars: this.cars, nCars, scars: this.world.scars, probe: m.pos.slice(), shots: S, nShots: ns, lights, drops: ph.drops, shocks: sh, hurt: this.hurt, cut, calm, white: this.white, veil: veil(env), win: [Math.round(cam.p[0] / 32) * 32 - ox, Math.round(cam.p[2] / 32) * 32 - oz, 204, 830], rush: [van[2] > 0 ? van[0] : 0.5, van[2] > 0 ? van[1] : 0.5, rush] };
   }
 }
 function lerp3(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }

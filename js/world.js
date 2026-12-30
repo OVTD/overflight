@@ -1,13 +1,13 @@
-// Keeps two windows of terrain around you: fine voxels nearby, 4x coarser ones to the horizon.
+// Keeps two windows of terrain around you: fine ground nearby, 4x coarser out to the horizon.
 import { genChunk, H, WL, N, TOPS } from './gen.js';
 import { M } from './palette.js';
 export { H, WL, N, TOPS };
-export const GRID = 16; // chunks across each window: 512 voxels near, 2048 far
+export const GRID = 16; // chunks across each window: 512 units near, 2048 far
 
 export class World {
   constructor(R) {
     this.R = R; this.near = new Array(GRID * GRID).fill(null); this.key = [new Array(GRID * GRID).fill(null), new Array(GRID * GRID).fill(null)];
-    this.biome = 0; this.epoch = 0; this.jobs = new Map(); this.done = []; this.id = 0; this.workers = []; this.queue = []; this.spare = null;
+    this.biome = 0; this.epoch = 0; this.jobs = new Map(); this.done = []; this.id = 0; this.workers = []; this.scars = [];
     try {
       const n = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 2));
       for (let i = 0; i < n; i++) { const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }); w.busy = 0; w.t0 = 0; w.onmessage = (e) => { w.busy--; w.ok = true; this.finish(e.data[0], e.data[1]); }; w.onerror = (e) => { e.preventDefault?.(); this.lose(w); }; this.workers.push(w); }
@@ -21,12 +21,12 @@ export class World {
     const c = this.near[((x >> 5) & 15) + GRID * ((z >> 5) & 15)]; return c ? c[(x & 31) + N * (y + H * (z & 31))] : 0;
   }
   solid(x, y, z) { return this.at(Math.floor(x), Math.floor(y), Math.floor(z)) !== 0; }
-  ground(x, z) { // height of the first open voxel, water included
+  ground(x, z) { // height of the first open cell, water included
     x = Math.floor(x); z = Math.floor(z); const c = this.near[((x >> 5) & 15) + GRID * ((z >> 5) & 15)]; if (!c) return WL;
     let i = (x & 31) + N * (H - 1 + H * (z & 31)); for (let y = H - 1; y > 0; y--, i -= N) if (c[i]) return Math.max(WL, y + 1); return WL;
   }
   water(x, z) { return !this.at(Math.floor(x), WL - 1, Math.floor(z)); }
-  load(biome) { this.biome = biome; this.epoch++; this.jobs.clear(); this.done.length = 0; this.near.fill(null); for (const k of this.key) k.fill(null); }
+  load(biome) { this.biome = biome; this.epoch++; this.jobs.clear(); this.done.length = 0; this.near.fill(null); for (const k of this.key) k.fill(null); this.scars.length = 0; this.R.clearWorld(); }
   // Ask for whatever is missing around x, z. Returns how many chunks are still to come.
   want(x, z, budget = 3) {
     const now = performance.now(); for (const w of this.workers) if (!w.ok && w.busy && now - w.t0 > 5000) this.lose(w); // blocked without saying so
@@ -50,10 +50,11 @@ export class World {
   }
   finish(id, data) { const j = this.jobs.get(id); if (!j) return; this.jobs.delete(id); if (j.ep === this.epoch) this.done.push([j, data]); }
   upload(max) { // spread uploads over frames
-    let n = 0; while (this.done.length && n < max) { const [j, d] = this.done.shift(); if (!j.lod) this.near[j.slot] = d[0]; this.R.uploadChunk(j.lod, j.gx & 15, j.gz & 15, d); n++; } return n;
+    let n = 0; while (this.done.length && n < max) { const [j, d] = this.done.shift(); if (!j.lod) this.near[j.slot] = d.vox; this.R.uploadChunk(j.lod, j.slot, j.gx, j.gz, d); n++; } return n;
   }
+  cool(dt) { for (const s of this.scars) s.hot *= Math.exp(-dt * 0.9); }
   set(x, y, z, m) { const c = this.near[((x >> 5) & 15) + GRID * ((z >> 5) & 15)]; if (c) c[(x & 31) + N * (y + H * (z & 31))] = m; }
-  // Blow a hole and return the voxels knocked loose
+  // Blow a hole and return the bits knocked loose
   carve(cx, cy, cz, r) {
     const x0 = Math.floor(cx - r), y0 = Math.max(2, Math.floor(cy - r)), z0 = Math.floor(cz - r), x1 = Math.floor(cx + r), y1 = Math.min(H - 1, Math.floor(cy + r)), z1 = Math.floor(cz + r), loose = [];
     if (y1 < y0) return loose;
@@ -61,6 +62,6 @@ export class World {
       const m = this.at(x, y, z); if (!m) continue; const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy, z + 0.5 - cz) + Math.random() * 1.2;
       if (d < r - 1) { this.set(x, y, z, 0); loose.push(x + 0.5, y + 0.5, z + 0.5, m); } else if (d < r) this.set(x, y, z, Math.random() < 0.04 ? M.ember : M.scorch);
     }
-    this.R.uploadBox(this, x0, y0, z0, x1 - x0 + 1, y1 - y0 + 1, z1 - z0 + 1); return loose;
+    if (loose.length) { this.R.dent(cx, cy, cz, r); this.scars.push({ p: [cx, cy, cz], r: r * 1.25 + 0.6, hot: 1 }); if (this.scars.length > 14) this.scars.shift(); } return loose;
   }
 }
